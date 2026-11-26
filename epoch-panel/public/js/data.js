@@ -17,7 +17,7 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, storageKey: PANEL === "admin" ? "epoch-admin-auth" : "epoch-panel-auth" },
 });
 
-const COMPANY = { name: "Epoch", openedOn: "2025-02-02" }; // company opening date / anniversary
+const COMPANY = { name: "Epoch", openedOn: "2026-07-17" }; // company opening date / anniversary
 
 const PHASES = [
   { n: 0, title: "Current customers", target: "Collect the remaining balance for City Medical Centre's system and keep the clinic happy.", ongoing: true },

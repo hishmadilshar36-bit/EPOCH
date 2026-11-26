@@ -1,6 +1,6 @@
 # Epoch Panel
 
-Epoch opened on 2 February 2025. Team panel for Epoch: admin panel, team member panel, task board, customers, software assignments, subscription plans, customer payments and money split.
+Epoch opened on 17 July 2026. Team panel for Epoch: admin panel, team member panel, task board, customers, software assignments, subscription plans, customer payments and money split.
 
 ## How it runs
 
