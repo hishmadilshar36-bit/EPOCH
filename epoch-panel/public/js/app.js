@@ -499,6 +499,7 @@ async function pagePayments() {
       h("td", {}, h("span", { class: "pill " + (overdue ? "overdue" : p.status) }, overdue ? "Overdue" : PSTATUS[p.status])),
       h("td", {}, h("div", { class: "actions" },
         p.status === "PENDING" ? h("button", { class: "btn small", onclick: () => act(() => api(`/payments/${p.id}`, { method: "PATCH", body: { status: "PAID", paidAt: today } }), "Marked as paid") }, "Mark paid") : null,
+        p.status === "PAID" ? (p.splitCount ? h("span", { class: "muted", style: "font-size:12px" }, "Split ✓") : h("a", { class: "btn small primary", href: "#payouts" }, "Split")) : null,
         confirmBtn("Delete", () => act(() => api(`/payments/${p.id}`, { method: "DELETE" }), "Payment deleted")))));
   });
   root.append(h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Payment history (${payments.length})`)),
@@ -567,12 +568,14 @@ function payoutTable(rows, { admin = false } = {}) {
 
 // ---------- team payments (admin) ----------
 async function pagePayouts() {
-  const [payouts, customers, sum] = await Promise.all([api("/payouts"), api("/customers"), api("/summary")]);
+  const [payouts, customers, sum, shares, payments] = await Promise.all([api("/payouts"), api("/customers"), api("/summary"), api("/shares"), api("/payments")]);
   const m = sum.money;
-  const root = h("div", { class: "stack" }, head("Money split", "Split what customers pay between the Epoch company fund and the team. Each person sees their own payments on My panel."));
+  const root = h("div", { class: "stack" }, head("Money split", "Every client payment is shared between the team and the Epoch company fund. Only the admin sees this page."));
   root.append(h("div", { class: "grid g4" }, kpi(money(m.collected), "Collected from customers"), kpi(money(m.companyFund), "Put into the company fund"),
     kpi(money(m.paidToTeam), "Paid to the team"), kpi(money(m.unsplit), "Collected but not yet split")));
   const active = S.users.filter(inTeam);
+  root.append(shareSettingsCard(shares, active));
+  root.append(paymentsToSplitCard(payments, shares, active));
   const totals = (list) => [list.filter((p) => p.status === "PAID").reduce((s, p) => s + p.amount, 0), list.filter((p) => p.status === "PENDING").reduce((s, p) => s + p.amount, 0)];
   const [cPaid, cPlanned] = totals(payouts.filter((p) => !p.userId));
   root.append(h("div", { class: "grid g4" },
@@ -595,6 +598,50 @@ async function pagePayouts() {
   root.append(h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `All splits (${payouts.length})`)),
     payouts.length ? payoutTable(payouts, { admin: true }) : h("div", { class: "empty" }, "Nothing split yet. Add the company's share and each person's share of a sale above.")));
   return root;
+}
+
+// ---------- share split (admin panel) ----------
+const holderName = (userId) => userId ? (S.users.find((u) => u.id === userId)?.name || "Former member") : "Epoch company fund";
+// Same maths as the database: each share rounded down, leftover rupees go to the company
+function splitAmounts(amount, shares) {
+  const rows = shares.filter((s) => Number(s.percent) > 0).map((s) => ({ ...s, amount: Math.floor(amount * Number(s.percent) / 100) }));
+  const given = rows.reduce((t, r) => t + r.amount, 0), company = rows.find((r) => !r.userId);
+  if (company) company.amount += amount - given;
+  return rows.sort((a, b) => (!a.userId) - (!b.userId));
+}
+function shareSettingsCard(shares, active) {
+  const holders = [...active.map((u) => ({ userId: u.id, name: u.name })), { userId: null, name: "Epoch company fund" }];
+  const inputs = holders.map((hd) => ({ hd, el: h("input", { type: "number", min: "0", max: "100", step: "0.5", class: "inp", style: "width:90px",
+    value: String(Number(shares.find((s) => (s.userId || null) === hd.userId)?.percent ?? 0)), "aria-label": `${hd.name} share percent` }) }));
+  const totalEl = h("b", { class: "mono" });
+  const update = () => { const t = inputs.reduce((s, i) => s + (Number(i.el.value) || 0), 0); totalEl.textContent = `${t}%`; totalEl.style.color = t === 100 ? "var(--good)" : "var(--bad)"; };
+  inputs.forEach((i) => (i.el.oninput = update)); update();
+  const save = () => {
+    const list = inputs.map((i) => ({ userId: i.hd.userId || "", percent: Number(i.el.value) || 0 }));
+    if (list.reduce((s, x) => s + x.percent, 0) !== 100) return toast("The shares must add up to 100%.");
+    act(() => api("/shares", { method: "POST", body: { shares: list } }), "Shares saved");
+  };
+  return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Share of each client payment"), h("span", { class: "muted", style: "font-size:13px" }, "Total ", totalEl)),
+    h("div", { class: "card-body actions", style: "justify-content:flex-start;gap:16px" },
+      inputs.map((i) => h("label", { style: "display:flex;gap:6px;align-items:center" }, i.hd.name, i.el, "%")),
+      h("button", { class: "btn primary small", onclick: save }, "Save shares")));
+}
+function paymentsToSplitCard(payments, shares, active) {
+  const waiting = payments.filter((p) => p.status === "PAID" && !p.splitCount);
+  const card = h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, `Client payments waiting to be split (${waiting.length})`)));
+  if (!shares.length) { card.append(h("div", { class: "empty" }, "Set the shares above first.")); return card; }
+  if (!waiting.length) { card.append(h("div", { class: "empty" }, "Every paid client payment has been split.")); return card; }
+  card.append(h("div", { class: "table-wrap" }, h("table", {},
+    h("thead", {}, h("tr", {}, ["Client payment", "Amount", "Split", ""].map((x, i) => h("th", { class: i === 1 ? "num" : "" }, x)))),
+    h("tbody", {}, waiting.map((p) => h("tr", {},
+      h("td", {}, h("b", {}, p.customer?.name || "Customer"), h("div", { class: "muted", style: "font-size:12px" }, `Paid ${fmtDate(p.paidAt)}${p.period ? " · " + p.period : ""}`)),
+      h("td", { class: "num" }, money(p.amount)),
+      h("td", {}, h("div", { class: "money-line mono", style: "flex-direction:column;gap:2px" },
+        splitAmounts(p.amount, shares).map((r) => h("span", {}, `${holderName(r.userId)} (${Number(r.percent)}%): ${money(r.amount)}`)))),
+      h("td", {}, h("div", { class: "actions", style: "flex-direction:column;align-items:stretch" },
+        h("button", { class: "btn primary small", onclick: () => act(() => api(`/payments/${p.id}/split`, { method: "POST", body: { paid: false } }), "Split: shares added as to be paid") }, "Split (to be paid)"),
+        h("button", { class: "btn small", onclick: () => act(() => api(`/payments/${p.id}/split`, { method: "POST", body: { paid: true } }), "Split: shares added as paid") }, "Split (already paid out)")))))))));
+  return card;
 }
 
 // ---------- my panel (everyone, including the admin) ----------

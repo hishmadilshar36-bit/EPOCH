@@ -36,8 +36,8 @@ const SEL = {
   task: "id,title,phase,status,notes,order:sort_order,assigneeId:assignee_id,dueDate:due_date,createdAt:created_at,updatedAt:updated_at,assignee:profiles!tasks_assignee_id_fkey(id,name)",
   software: "id,name,description,status,createdAt:created_at,assignments(id,userId:user_id,responsibility,user:profiles(id,name)),customers(count)",
   customer: "id,name,contact,phone,email,type,stage,softwareId:software_id,ownerId:owner_id,planId:plan_id,startedAt:started_at,trialEnds:trial_ends,notes,createdAt:created_at,software(id,name),owner:profiles!customers_owner_id_fkey(id,name),plan:plans(id,name,monthlyPrice:monthly_price)",
-  payment: "id,customerId:customer_id,kind,amount,period,method,status,dueDate:due_date,paidAt:paid_at,note,createdAt:created_at,customer:customers(id,name),recordedBy:profiles!payments_recorded_by_fkey(id,name)",
-  payout: "id,userId:user_id,amount,reason,customerId:customer_id,method,status,dueDate:due_date,paidAt:paid_at,note,createdAt:created_at,user:profiles!payouts_user_id_fkey(id,name),customer:customers(id,name)",
+  payment: "id,customerId:customer_id,splits:payouts(count),kind,amount,period,method,status,dueDate:due_date,paidAt:paid_at,note,createdAt:created_at,customer:customers(id,name),recordedBy:profiles!payments_recorded_by_fkey(id,name)",
+  payout: "id,userId:user_id,paymentId:payment_id,amount,reason,customerId:customer_id,method,status,dueDate:due_date,paidAt:paid_at,note,createdAt:created_at,user:profiles!payouts_user_id_fkey(id,name),customer:customers(id,name)",
   plan: "id,name,bestFor:best_for,includes,monthlyPrice:monthly_price,annualPrice:annual_price,setupFee:setup_fee,active,order:sort_order,createdAt:created_at,customers(count)",
 };
 
@@ -207,8 +207,17 @@ async function api(path, { method = "GET", body } = {}) {
   }
 
   // customer payments (admin) and money split (payouts)
+  // share split (admin only): the percentages, and splitting one paid client payment by them
+  if (path === "/shares" && method === "GET") return admin() ? q(sb.from("shares").select("id,userId:user_id,percent")) : [];
+  if (path === "/shares" && method === "POST") return q(sb.rpc("set_shares", { p_shares: body.shares }));
+  if ((x = m(/^\/payments\/(\d+)\/split$/))) return q(sb.rpc("split_payment", { p_payment_id: Number(x[1]), p_paid: !!body?.paid }));
+
   for (const [route, table] of [["/payments", "payments"], ["/payouts", "payouts"]]) {
-    if (path === route && method === "GET") return q(sb.from(table).select(SEL[table.slice(0, -1)]).order("created_at", { ascending: false }));
+    if (path === route && method === "GET") {
+      const rows = await q(sb.from(table).select(SEL[table.slice(0, -1)]).order("created_at", { ascending: false }));
+      if (table === "payments") for (const r of rows) r.splitCount = r.splits?.[0]?.count ?? 0;
+      return rows;
+    }
     if (path === route && method === "POST") {
       const row = toRow(table, body);
       if (table === "payouts" && row.user_id === undefined) row.user_id = null; // company fund
